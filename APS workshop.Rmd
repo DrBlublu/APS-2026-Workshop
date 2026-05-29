@@ -1,0 +1,192 @@
+---
+title: "Group Genesis ABM — Modular R Implementation"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+# MODEL
+```{r}
+run_group_genesis_model <- function(
+  num_agents       = 100,
+  num_rounds       = 10000,
+  base_closeness   = 0.5,
+  trust_adjustment = 0,
+  reciprocity_r    = 3,
+  transitivity_t   = 2,
+  snapshot_every   = 100,
+  payoff_values    = c(
+    coop_coop     =  1,
+    coop_defect   = -3,
+    defect_defect = -1,
+    defect_coop   =  3
+  )
+) {
+
+  # ---- Initialize matrices ----
+  closeness <- matrix(base_closeness, nrow = num_agents, ncol = num_agents)
+  diag(closeness) <- 0
+
+  payoff <- rep(0, num_agents)
+  snapshots <- list()
+
+  # ---- Simulation loop ----
+  for (round in seq_len(num_rounds)) {
+
+    # 1. Select two distinct agents
+    a1 <- ceiling(runif(1) * num_agents)
+    a2 <- ceiling(runif(1) * (num_agents - 1))
+    if (a2 >= a1) a2 <- a2 + 1
+
+    p_int <- closeness[a1, a2]
+
+    # Only interact if random draw < closeness
+    if (p_int > runif(1)) {
+
+      # 2. Strategies (Prisoner's Dilemma)
+      strat1 <- ifelse(p_int > runif(1) - trust_adjustment, 1, 0)
+      strat2 <- ifelse(p_int > runif(1) - trust_adjustment, 1, 0)
+
+      # 3. Payoffs
+      if (strat1 == 0 && strat2 == 0) {
+        payoff[a1] <- payoff[a1] + payoff_values["defect_defect"]
+        payoff[a2] <- payoff[a2] + payoff_values["defect_defect"]
+
+      } else if (strat1 == 0 && strat2 == 1) {
+        payoff[a1] <- payoff[a1] + payoff_values["defect_coop"]
+        payoff[a2] <- payoff[a2] + payoff_values["coop_defect"]
+
+      } else if (strat1 == 1 && strat2 == 0) {
+        payoff[a1] <- payoff[a1] + payoff_values["coop_defect"]
+        payoff[a2] <- payoff[a2] + payoff_values["defect_coop"]
+
+      } else {
+        payoff[a1] <- payoff[a1] + payoff_values["coop_coop"]
+        payoff[a2] <- payoff[a2] + payoff_values["coop_coop"]
+      }
+
+      # 4. Reciprocity
+      if (strat1 == 1 && strat2 == 1) {
+        closeness[a1, a2] <- 1 - (1 - p_int) / reciprocity_r
+        closeness[a2, a1] <- closeness[a1, a2]
+
+      } else if (strat1 == 0 && strat2 == 0) {
+        closeness[a1, a2] <- p_int / reciprocity_r
+        closeness[a2, a1] <- closeness[a1, a2]
+      }
+
+      # 5. Transitivity
+      if (strat1 == 1 && strat2 == 1) {
+        for (g in seq_len(num_agents)) {
+          if (g != a1 && g != a2) {
+
+            s1 <- abs(closeness[a1, g] - base_closeness)
+            s2 <- abs(closeness[a2, g] - base_closeness)
+
+            if (s1 > s2) {
+              if (closeness[a1, g] > base_closeness) {
+                closeness[a2, g] <- 1 - (1 - closeness[a2, g]) / transitivity_t
+              } else {
+                closeness[a2, g] <- closeness[a2, g] / transitivity_t
+              }
+              closeness[g, a2] <- closeness[a2, g]
+
+            } else if (s2 > s1) {
+              if (closeness[a2, g] > base_closeness) {
+                closeness[a1, g] <- 1 - (1 - closeness[a1, g]) / transitivity_t
+              } else {
+                closeness[a1, g] <- closeness[a1, g] / transitivity_t
+              }
+              closeness[g, a1] <- closeness[a1, g]
+            }
+          }
+        }
+      }
+    }
+
+    # Save snapshot
+    if (round %% snapshot_every == 0) {
+      snapshots[[length(snapshots) + 1]] <- closeness
+    }
+  }
+
+  list(
+    final_closeness = closeness,
+    payoff          = payoff,
+    snapshots       = snapshots
+  )
+}
+
+```
+
+# PLOT
+```{r}
+plot_snapshots <- function(snapshots, num_agents, r, t, A) {
+
+  for (i in seq_along(snapshots)) {
+    M <- snapshots[[i]]
+
+    pca <- prcomp(M, center = TRUE, scale. = FALSE)
+    scores <- pca$x
+
+    jitter <- 0.05
+    xj <- scores[, 1] + runif(num_agents, -jitter, jitter)
+    yj <- scores[, 2] + runif(num_agents, -jitter, jitter)
+
+    plot(
+      xj, yj,
+      pch = 21,
+      bg  = "green3",
+      col = "darkgreen",
+      cex = 3,
+      xlab = "PC1",
+      ylab = "PC2",
+      main = sprintf(
+        "Snapshot %d\n(r=%d, t=%d, A=%g, n=%d)",
+        i, r, t, A, num_agents
+      ),
+      asp = 1
+    )
+    text(xj, yj, labels = 1:num_agents, cex = 0.7, font = 2)
+  }
+}
+
+```
+
+# RUN
+
+Here, you can change the parameter value to see the effect they have on the
+emergence of groups.
+One important things to try with any ABM is to "break" them. Try values to find
+combinations of values that doesn't result in group. What does that teach us ?
+```{r}
+num_agents         <- 100
+num_rounds         <- 5000
+base_closeness     <- 0.5
+trust_adjustment_A <- 0
+reciprocity_r      <- 3
+transitivity_t     <- 2
+snapshot_every     <- 500
+
+result <- run_group_genesis_model(
+  num_agents,
+  num_rounds,
+  base_closeness,
+  trust_adjustment_A,
+  reciprocity_r,
+  transitivity_t,
+  snapshot_every
+)
+
+plot_snapshots(
+  snapshots  = result$snapshots,
+  num_agents,
+  reciprocity_r,
+  transitivity_t,
+  trust_adjustment_A
+)
+```
+
